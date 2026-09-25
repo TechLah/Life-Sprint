@@ -1,146 +1,174 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  BookOpen, Check, ChevronRight, CircleStop, History, Lightbulb, ListFilter,
+  Mic, RotateCcw, Sparkles, Target, Trash2, TrendingUp,
+} from "lucide-react";
 import { analyzeRetrospective } from "@/lib/ai/analyzeRetrospective";
-import { mergeBacklog } from "@/lib/ai/mergeBacklog";
-import { weeklyReview } from "@/lib/ai/weeklyReview";
 import { emptyData, loadAppData, saveAppData } from "@/lib/storage";
 import {
   ACTIVITY_TYPES,
   type ActivityType,
   type AnalysisResult,
   type AppData,
-  type BacklogUpdateProposal,
-  type GuideItem,
-  type ImprovementItem,
-  type ObservationItem,
+  type PatternItem,
+  type PatternSuggestion,
+  type PrincipleItem,
   type Retrospective,
-  type WeeklyReviewResult,
 } from "@/lib/types";
-import { createId, formatCount, sortByCountDesc, todayISO } from "@/lib/utils";
+import { createId, normalizeForMatch, todayISO } from "@/lib/utils";
 
-type SpeechRecognitionConstructor = new () => SpeechRecognition;
+type Tab = "today" | "patterns" | "principles" | "history";
 
-type SpeechRecognition = {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((event: SpeechRecognitionEvent) => void) | null;
-  onend: (() => void) | null;
-  onerror: ((event: { error?: string }) => void) | null;
-  start: () => void;
-  stop: () => void;
-};
+const tabs: Array<{ id: Tab; label: string; icon: typeof Sparkles }> = [
+  { id: "today", label: "Today", icon: Sparkles },
+  { id: "patterns", label: "Patterns", icon: TrendingUp },
+  { id: "principles", label: "Principles", icon: BookOpen },
+  { id: "history", label: "History", icon: History },
+];
 
-type SpeechRecognitionEvent = {
-  resultIndex: number;
-  results: ArrayLike<{
-    0: {
-      transcript: string;
-    };
-    isFinal: boolean;
-  }>;
-};
-
-type FocusSummary = {
-  activityType: ActivityType;
-  count: number;
-  improvementCount: number;
-  observationCount: number;
-};
-
-declare global {
-  interface Window {
-    SpeechRecognition?: SpeechRecognitionConstructor;
-    webkitSpeechRecognition?: SpeechRecognitionConstructor;
-  }
-}
+const typeLabels = {
+  keep: "Keep",
+  avoid: "Avoid",
+  improve: "Improve",
+  recovery: "Recovery",
+  decision: "Decision",
+} as const;
 
 export default function Home() {
   const [data, setData] = useState<AppData>(emptyData);
-  const [selectedFocus, setSelectedFocus] = useState<ActivityType>("Daily Reflection");
-  const [showWeekly, setShowWeekly] = useState(false);
-  const [recentFilter, setRecentFilter] = useState<ActivityType | "All">("All");
+  const [tab, setTab] = useState<Tab>("today");
+  const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
-    const loaded = loadAppData();
-    setData(loaded);
-    const firstFocus = buildFocusSummaries(loaded)[0]?.activityType;
-    if (firstFocus) {
-      setSelectedFocus(firstFocus);
-    }
+    setData(loadAppData());
+    setHydrated(true);
   }, []);
 
   useEffect(() => {
-    saveAppData(data);
-  }, [data]);
+    if (hydrated) saveAppData(data);
+  }, [data, hydrated]);
 
-  const focusSummaries = useMemo(() => buildFocusSummaries(data), [data]);
-  const selectedImprovements = useMemo(
-    () => sortByCountDesc(data.improvements.filter((item) => item.activityTypes.includes(selectedFocus))),
-    [data.improvements, selectedFocus]
-  );
-  const selectedObservations = useMemo(
-    () => sortByCountDesc(data.observations.filter((item) => item.activityTypes.includes(selectedFocus))),
-    [data.observations, selectedFocus]
-  );
-  const filteredRecent = useMemo(
-    () => data.retrospectives.filter((item) => recentFilter === "All" || item.activityTypes.includes(recentFilter)),
-    [data.retrospectives, recentFilter]
-  );
+  const activePrinciples = data.principles.filter((item) => item.status === "active").length;
+  const repeatingPatterns = data.patterns.filter((item) => item.count >= 2).length;
 
   return (
-    <main className="min-h-screen">
-      <section className="border-b border-[var(--line)] bg-white">
-        <div className="mx-auto max-w-7xl px-4 py-5 lg:px-6">
-          <div className="flex flex-wrap items-end justify-between gap-4">
+    <main className="app-shell">
+      <header className="topbar">
+        <div>
+          <div className="brand-row">
+            <span className="brand-mark">LS</span>
             <div>
-              <p className="text-sm font-bold uppercase tracking-[0.08em] text-[var(--accent)]">Life Sprint</p>
-              <h1 className="mt-1 text-3xl font-black tracking-normal">刻意精进</h1>
-              <p className="mt-2 text-sm font-bold text-[var(--muted)]">用每日复盘驱动持续改进。</p>
+              <p className="brand-name">Life Sprint</p>
+              <p className="brand-cn">刻意精进</p>
             </div>
-            <button className="btn btn-primary" onClick={() => setShowWeekly((value) => !value)}>
-              Weekly Review
-            </button>
           </div>
         </div>
-      </section>
+        <button className="button secondary desktop-only" onClick={() => setTab("principles")}>
+          <BookOpen size={17} />
+          Weekly review
+        </button>
+      </header>
 
-      <div className="mx-auto grid max-w-7xl gap-5 px-4 py-5 lg:px-6">
-        <AddRetrospective data={data} setData={setData} />
+      <div className="layout">
+        <aside className="sidebar">
+          <nav aria-label="Main navigation">
+            {tabs.map(({ id, label, icon: Icon }) => (
+              <button key={id} className={tab === id ? "nav-item active" : "nav-item"} onClick={() => setTab(id)}>
+                <Icon size={19} />
+                <span>{label}</span>
+                {id === "patterns" && repeatingPatterns > 0 ? <b>{repeatingPatterns}</b> : null}
+                {id === "principles" && activePrinciples > 0 ? <b>{activePrinciples}</b> : null}
+              </button>
+            ))}
+          </nav>
+          <div className="sidebar-note">
+            <p>Today</p>
+            <strong>{data.retrospectives.length} reflections</strong>
+            <span>{data.patterns.length} patterns · {activePrinciples} principles</span>
+          </div>
+        </aside>
 
-        <section className="grid gap-5 xl:grid-cols-[360px_minmax(0,1fr)]">
-          <FocusRanking
-            focusSummaries={focusSummaries}
-            selectedFocus={selectedFocus}
-            onSelect={setSelectedFocus}
-          />
-          <FocusDetail
-            selectedFocus={selectedFocus}
-            improvements={selectedImprovements}
-            observations={selectedObservations}
-          />
-        </section>
-
-        {showWeekly && (
-          <WeeklyReviewPanel
-            improvements={data.improvements}
-            observations={data.observations}
-            guideItems={data.guideItems}
-            setData={setData}
-          />
-        )}
-
-        <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
-          <RecentRetrospectives retrospectives={filteredRecent} filter={recentFilter} setFilter={setRecentFilter} />
-          <GuidePanel guideItems={data.guideItems} />
-        </section>
+        <div className="content">
+          {tab === "today" ? <TodayView data={data} setData={setData} onReview={() => setTab("principles")} /> : null}
+          {tab === "patterns" ? <PatternsView patterns={data.patterns} /> : null}
+          {tab === "principles" ? <PrinciplesView data={data} setData={setData} /> : null}
+          {tab === "history" ? <HistoryView retrospectives={data.retrospectives} /> : null}
+        </div>
       </div>
+
+      <nav className="mobile-nav" aria-label="Mobile navigation">
+        {tabs.map(({ id, label, icon: Icon }) => (
+          <button key={id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>
+            <Icon size={20} />
+            <span>{label}</span>
+          </button>
+        ))}
+      </nav>
     </main>
   );
 }
 
-function AddRetrospective({
+function TodayView({
+  data,
+  setData,
+  onReview,
+}: {
+  data: AppData;
+  setData: React.Dispatch<React.SetStateAction<AppData>>;
+  onReview: () => void;
+}) {
+  const focus = [...data.patterns].sort((a, b) => b.count - a.count).slice(0, 3);
+  return (
+    <div className="page-stack">
+      <section className="page-heading">
+        <div>
+          <p className="eyebrow">Daily loop</p>
+          <h1>What happened today?</h1>
+          <p>记录真实经历。AI 帮你整理，但所有模式和原则都由你确认。</p>
+        </div>
+      </section>
+
+      <ReflectionComposer data={data} setData={setData} />
+
+      <section className="section-block">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">Today focus</p>
+            <h2>Start with what repeats</h2>
+          </div>
+          {data.patterns.some((item) => item.count >= 2) ? (
+            <button className="button secondary" onClick={onReview}>
+              Review patterns <ChevronRight size={17} />
+            </button>
+          ) : null}
+        </div>
+        {focus.length ? (
+          <div className="focus-list">
+            {focus.map((item, index) => (
+              <article className="focus-row" key={item.id}>
+                <span className="rank">{String(index + 1).padStart(2, "0")}</span>
+                <div>
+                  <div className="inline-title">
+                    <span className={`type-dot ${item.type}`} />
+                    <h3>{item.title}</h3>
+                  </div>
+                  <p>{item.guidance}</p>
+                </div>
+                <span className="count">×{item.count}</span>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <EmptyState icon={Target} title="Your focus will appear here" text="Save a reflection to start finding repeated patterns." />
+        )}
+      </section>
+    </div>
+  );
+}
+
+function ReflectionComposer({
   data,
   setData,
 }: {
@@ -148,823 +176,508 @@ function AddRetrospective({
   setData: React.Dispatch<React.SetStateAction<AppData>>;
 }) {
   const [date, setDate] = useState(todayISO());
-  const [rawInput, setRawInput] = useState("");
+  const [input, setInput] = useState("");
   const [inputType, setInputType] = useState<"text" | "voice">("text");
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
-  const [proposal, setProposal] = useState<BacklogUpdateProposal | null>(null);
-  const [selectedTags, setSelectedTags] = useState<ActivityType[]>(["Daily Reflection"]);
-  const [followUpAnswer, setFollowUpAnswer] = useState("");
-  const [status, setStatus] = useState("");
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [tags, setTags] = useState<ActivityType[]>(["Daily Reflection"]);
+  const [followUp, setFollowUp] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
 
-  const complete = Boolean(analysis?.hasGood && analysis.hasImprove && analysis.hasObservation);
+  const complete = Boolean(analysis?.hasGood && analysis.hasBad && analysis.hasObservation);
 
-  async function analyzeInput(nextInput = rawInput) {
-    const text = nextInput.trim();
-    if (!text) {
-      setStatus("Add text or record voice first.");
+  async function runAnalysis(nextInput = input) {
+    if (!nextInput.trim()) {
+      setMessage("先写一点，或者按麦克风说出来。");
       return;
     }
-
-    setIsAnalyzing(true);
-    setStatus("");
-    const result = await analyzeRetrospective(text);
+    setBusy(true);
+    setMessage("");
+    const result = await analyzeRetrospective(nextInput.trim());
     setAnalysis(result);
-    setSelectedTags(result.activityTypes);
-    if (result.hasGood && result.hasImprove && result.hasObservation) {
-      setProposal(await mergeBacklog(result.improve, result.observation, data.improvements, data.observations));
-      setStatus("Ready. Review tags and confirm before updating rankings.");
-    } else {
-      setProposal(null);
-      setStatus("Missing section detected. Answer the follow-up before saving.");
-    }
-    setIsAnalyzing(false);
+    setTags(result.activityTypes.length ? result.activityTypes : ["Daily Reflection"]);
+    setMessage(result.analysisMode === "ai" ? "AI analysis ready. Review before saving." : "Local preview ready. Add OPENAI_API_KEY for full AI analysis.");
+    setBusy(false);
   }
 
-  async function submitFollowUp() {
-    if (!followUpAnswer.trim()) return;
-    const nextInput = `${rawInput}\n\nFollow-up:\n${followUpAnswer.trim()}`;
-    setRawInput(nextInput);
-    setFollowUpAnswer("");
-    await analyzeInput(nextInput);
+  async function answerFollowUp() {
+    if (!followUp.trim()) return;
+    const next = `${input.trim()}\n\nFollow-up:\n${followUp.trim()}`;
+    setInput(next);
+    setFollowUp("");
+    await runAnalysis(next);
   }
 
   function toggleTag(tag: ActivityType) {
-    setSelectedTags((current) =>
-      current.includes(tag) ? current.filter((item) => item !== tag) : [...current, tag]
-    );
+    setTags((current) => current.includes(tag) ? current.filter((item) => item !== tag) : [...current, tag]);
   }
 
-  function confirmAndSave() {
-    if (!analysis || !proposal || !complete) return;
-
+  function confirmSave() {
+    if (!analysis || !complete) return;
     const now = new Date().toISOString();
-    const activityTypes = selectedTags.length ? selectedTags : (["Other"] as ActivityType[]);
+    const id = createId("retro");
+    const activityTypes: ActivityType[] = tags.length ? tags : ["Other"];
     const retrospective: Retrospective = {
-      id: createId("retro"),
+      id,
       date,
-      rawInput,
+      rawInput: input,
       inputType,
-      transcript: inputType === "voice" ? rawInput : undefined,
+      transcript: inputType === "voice" ? input : undefined,
       activityTypes,
-      good: analysis.good,
-      improve: analysis.improve,
-      observation: analysis.observation,
+      goodExperiences: analysis.goodExperiences,
+      badExperiences: analysis.badExperiences,
+      observations: analysis.observations,
+      lessons: analysis.lessons,
       createdAt: now,
     };
-
-    setData((current) => {
-      const improvements = applyImprovementUpdates(current.improvements, proposal, retrospective.id, activityTypes, now);
-      const observations = applyObservationUpdates(current.observations, proposal, retrospective.id, activityTypes, now);
-      return {
-        ...current,
-        retrospectives: [retrospective, ...current.retrospectives],
-        improvements: sortByCountDesc(improvements),
-        observations: sortByCountDesc(observations),
-      };
-    });
-
-    setRawInput("");
+    setData((current) => ({
+      ...current,
+      retrospectives: [retrospective, ...current.retrospectives],
+      patterns: mergePatterns(current.patterns, analysis.patternSuggestions, id, activityTypes, now),
+    }));
+    setInput("");
     setInputType("text");
     setAnalysis(null);
-    setProposal(null);
-    setSelectedTags(["Daily Reflection"]);
-    setStatus("Saved. Focus rankings updated.");
+    setTags(["Daily Reflection"]);
+    setMessage("Saved. Rankings updated after your confirmation.");
   }
 
   return (
-    <section className="card p-4 lg:p-5">
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
-        <div className="grid gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="composer">
+      <div className="composer-top">
+        <label>
+          <span>Date</span>
+          <input type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+        </label>
+        <span className="privacy-note">Stored on this device</span>
+      </div>
+      <textarea
+        className="reflection-input"
+        value={input}
+        onChange={(event) => {
+          setInput(event.target.value);
+          setInputType("text");
+        }}
+        placeholder={"说说今天发生了什么：哪里做得好，哪里不顺，你发现了什么？\nTell me what worked, what did not, and what you noticed."}
+      />
+      <div className="composer-actions">
+        <VoiceRecorder
+          onTranscript={(text) => {
+            setInput((current) => current ? `${current.trim()}\n${text}` : text);
+            setInputType("voice");
+          }}
+        />
+        <button className="button primary" disabled={busy || !input.trim()} onClick={() => runAnalysis()}>
+          <Sparkles size={18} />
+          {busy ? "Analyzing…" : "Organize my reflection"}
+        </button>
+      </div>
+      {message ? <p className="status-line">{message}</p> : null}
+
+      {analysis ? (
+        <div className="analysis">
+          <div className="analysis-header">
             <div>
-              <h2 className="text-xl font-black">Daily Input</h2>
-              <p className="mt-1 text-sm text-[var(--muted)]">Type or speak. Review the transcript before analysis.</p>
+              <p className="eyebrow">Review before saving</p>
+              <h2>Your experience, organized</h2>
             </div>
-            <label className="grid gap-1 text-sm font-bold">
-              Date
-              <input className="field min-w-40" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
-            </label>
+            <span className={analysis.analysisMode === "ai" ? "mode ai" : "mode local"}>
+              {analysis.analysisMode === "ai" ? "OpenAI" : "Local preview"}
+            </span>
           </div>
 
-          <VoiceInput
-            value={rawInput}
-            onChange={(value, source) => {
-              setRawInput(value);
-              setInputType(source);
-            }}
-          />
-
-          <div className="flex flex-wrap gap-2">
-            <button className="btn btn-primary" onClick={() => analyzeInput()} disabled={isAnalyzing}>
-              {isAnalyzing ? "Analyzing..." : "Analyze Input"}
-            </button>
-            <button
-              className="btn btn-secondary"
-              onClick={() => {
-                setRawInput("");
-                setAnalysis(null);
-                setProposal(null);
-                setStatus("");
-              }}
-            >
-              Clear
-            </button>
-          </div>
-          {status && <p className="text-sm font-bold text-[var(--accent)]">{status}</p>}
-        </div>
-
-        <div className="grid content-start gap-4">
-          <div>
-            <h3 className="text-lg font-black">Activity Tags</h3>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {ACTIVITY_TYPES.map((tag) => (
-                <button
-                  key={tag}
-                  className={`tag ${selectedTags.includes(tag) ? "tag-active" : ""}`}
-                  onClick={() => toggleTag(tag)}
-                >
-                  {tag}
-                </button>
+          <div className="result-grid">
+            <ResultColumn title="Good" tone="good">
+              {analysis.goodExperiences.map((item) => (
+                <ResultItem key={item.summary} title={item.summary} detail={item.repeatAction} />
               ))}
-            </div>
+            </ResultColumn>
+            <ResultColumn title="Needs work" tone="bad">
+              {analysis.badExperiences.map((item) => (
+                <ResultItem key={item.summary} title={item.summary} detail={item.improveAction} meta={item.cause} />
+              ))}
+            </ResultColumn>
+            <ResultColumn title="Observation" tone="observe">
+              {analysis.observations.map((item) => <ResultItem key={item} title={item} />)}
+            </ResultColumn>
           </div>
 
-          {analysis && !complete && (
-            <div className="rounded-md border border-[var(--line)] p-3">
-              <h3 className="font-black">Follow-up</h3>
-              <div className="mt-2 grid gap-2">
-                {analysis.followUpQuestions.map((question) => (
-                  <p key={question} className="text-sm font-bold text-[var(--accent-2)]">
-                    {question}
-                  </p>
-                ))}
+          {!complete ? (
+            <div className="follow-up">
+              <div>
+                <p className="eyebrow">One more thing</p>
+                {analysis.followUpQuestions.map((question) => <h3 key={question}>{question}</h3>)}
               </div>
-              <textarea
-                className="field mt-3 min-h-24"
-                value={followUpAnswer}
-                onChange={(event) => setFollowUpAnswer(event.target.value)}
-                placeholder="Add missing Good / Improve / Observation..."
-              />
-              <button className="btn btn-primary mt-3 w-full" onClick={submitFollowUp}>
-                Continue
-              </button>
+              <textarea value={followUp} onChange={(event) => setFollowUp(event.target.value)} placeholder="补充你的回答…" />
+              <button className="button primary" onClick={answerFollowUp} disabled={!followUp.trim()}>Continue</button>
             </div>
+          ) : (
+            <>
+              <TagEditor selected={tags} onToggle={toggleTag} />
+              <div className="proposal">
+                <div>
+                  <p className="eyebrow">Pattern proposal</p>
+                  <h3>These rankings will change</h3>
+                </div>
+                <div className="proposal-list">
+                  {analysis.patternSuggestions.map((item) => {
+                    const existing = findPattern(data.patterns, item.title);
+                    return (
+                      <div key={item.title}>
+                        <span className={`type-pill ${item.type}`}>{typeLabels[item.type]}</span>
+                        <p>{item.title}</p>
+                        <strong>{existing ? `×${existing.count + 1}` : "New"}</strong>
+                      </div>
+                    );
+                  })}
+                </div>
+                <button className="button primary confirm" onClick={confirmSave}>
+                  <Check size={18} /> Confirm and save
+                </button>
+              </div>
+            </>
           )}
         </div>
-      </div>
-
-      {analysis && complete && proposal && (
-        <div className="mt-5 grid gap-5 xl:grid-cols-2">
-          <StructuredResult analysis={analysis} />
-          <BacklogProposal proposal={proposal} onConfirm={confirmAndSave} />
-        </div>
-      )}
+      ) : null}
     </section>
   );
 }
 
-function VoiceInput({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (value: string, source: "text" | "voice") => void;
-}) {
-  const recognitionRef = useRef<SpeechRecognition | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-  const finalTranscriptRef = useRef("");
-  const [speechSupported, setSpeechSupported] = useState(false);
+function VoiceRecorder({ onTranscript }: { onTranscript: (text: string) => void }) {
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
   const [recording, setRecording] = useState(false);
-  const [mode, setMode] = useState<"speech" | "audio" | "none">("none");
-  const [voiceStatus, setVoiceStatus] = useState("Checking voice support...");
+  const [transcribing, setTranscribing] = useState(false);
+  const [status, setStatus] = useState("");
 
-  useEffect(() => {
-    const hasSpeech = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
-    const hasAudio =
-      typeof navigator.mediaDevices?.getUserMedia === "function" && "MediaRecorder" in window;
-    setSpeechSupported(hasSpeech);
-    setMode(hasSpeech ? "speech" : hasAudio ? "audio" : "none");
-    setVoiceStatus(
-      hasSpeech
-        ? "Voice uses browser speech recognition."
-        : hasAudio
-          ? "SpeechRecognition is unavailable. Recording will use server transcription if OPENAI_API_KEY is configured."
-          : "Voice is unavailable in this browser. Text input still works."
-    );
-  }, []);
-
-  async function startVoice() {
-    if (mode === "speech") {
-      startSpeechRecognition();
+  async function start() {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setStatus("This browser cannot record audio. You can still type.");
       return;
     }
-    if (mode === "audio") {
-      await startAudioRecording();
-      return;
-    }
-    setVoiceStatus("Voice is unavailable in this browser. Use text input.");
-  }
-
-  function startSpeechRecognition() {
-    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Recognition) return;
-
-    const recognition = new Recognition();
-    finalTranscriptRef.current = value ? `${value.trim()} ` : "";
-    recognition.lang = "zh-CN";
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.onresult = (event) => {
-      let interim = "";
-      for (let index = event.resultIndex; index < event.results.length; index += 1) {
-        const part = event.results[index][0].transcript;
-        if (event.results[index].isFinal) {
-          finalTranscriptRef.current += `${part} `;
-        } else {
-          interim += part;
-        }
-      }
-      onChange(`${finalTranscriptRef.current}${interim}`.trim(), "voice");
-    };
-    recognition.onerror = (event) => {
-      setRecording(false);
-      setVoiceStatus(`Speech recognition stopped${event.error ? `: ${event.error}` : ""}. You can edit the transcript.`);
-    };
-    recognition.onend = () => setRecording(false);
-    recognitionRef.current = recognition;
-    recognition.start();
-    setRecording(true);
-    setVoiceStatus("Listening. Stop when done, then edit the transcript if needed.");
-  }
-
-  async function startAudioRecording() {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const recorder = new MediaRecorder(stream);
-      audioChunksRef.current = [];
+      chunksRef.current = [];
       recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) audioChunksRef.current.push(event.data);
+        if (event.data.size) chunksRef.current.push(event.data);
       };
       recorder.onstop = async () => {
         stream.getTracks().forEach((track) => track.stop());
-        setVoiceStatus("Transcribing recording...");
-        const audio = new Blob(audioChunksRef.current, { type: recorder.mimeType || "audio/webm" });
-        await transcribeAudio(audio);
+        setTranscribing(true);
+        setStatus("Transcribing with OpenAI…");
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        const form = new FormData();
+        form.append("audio", blob, "life-sprint.webm");
+        try {
+          const response = await fetch("/api/transcribe", { method: "POST", body: form });
+          const payload = await response.json() as { text?: string; error?: string };
+          if (!response.ok) throw new Error(payload.error || "Transcription failed.");
+          onTranscript(payload.text?.trim() || "");
+          setStatus("Transcript ready. Edit it before analysis.");
+        } catch (error) {
+          setStatus(error instanceof Error ? error.message : "Transcription failed.");
+        } finally {
+          setTranscribing(false);
+        }
       };
-      mediaRecorderRef.current = recorder;
+      recorderRef.current = recorder;
       recorder.start();
       setRecording(true);
-      setVoiceStatus("Recording audio. Stop to transcribe.");
+      setStatus("Recording…");
     } catch {
-      setRecording(false);
-      setVoiceStatus("Microphone permission was not available. Use text input.");
+      setStatus("Microphone permission is needed for voice input.");
     }
   }
 
-  async function transcribeAudio(audio: Blob) {
-    const formData = new FormData();
-    formData.append("audio", audio, "retrospective.webm");
-
-    try {
-      const response = await fetch("/api/transcribe", {
-        method: "POST",
-        body: formData,
-      });
-      const payload = (await response.json()) as { text?: string; error?: string };
-      if (!response.ok || !payload.text) {
-        setVoiceStatus(payload.error ?? "Transcription failed. Text input is available.");
-        return;
-      }
-      const nextValue = value.trim() ? `${value.trim()}\n${payload.text}` : payload.text;
-      onChange(nextValue, "voice");
-      setVoiceStatus("Transcript ready. Review and edit before analysis.");
-    } catch {
-      setVoiceStatus("Transcription request failed. Text input is available.");
-    }
-  }
-
-  function stopVoice() {
-    if (mode === "speech") {
-      recognitionRef.current?.stop();
-    }
-    if (mode === "audio") {
-      mediaRecorderRef.current?.stop();
-    }
+  function stop() {
+    recorderRef.current?.stop();
+    recorderRef.current = null;
     setRecording(false);
   }
 
   return (
-    <div className="grid gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="text-sm font-bold">Input / Transcript</label>
-        <button
-          className={`btn ${recording ? "btn-danger" : "btn-secondary"}`}
-          onClick={recording ? stopVoice : startVoice}
-          type="button"
-        >
-          {recording ? "Stop Voice" : speechSupported ? "Start Voice" : "Record Voice"}
-        </button>
-      </div>
-      <textarea
-        className="field min-h-44 resize-y"
-        value={value}
-        onChange={(event) => onChange(event.target.value, "text")}
-        placeholder="Good: ...&#10;Improve: ...&#10;Observation: ..."
-      />
-      <p className="text-sm text-[var(--muted)]">{voiceStatus}</p>
+    <div className="voice-control">
+      <button
+        className={recording ? "button record recording" : "button record"}
+        onClick={recording ? stop : start}
+        disabled={transcribing}
+        aria-label={recording ? "Stop recording" : "Record voice"}
+        title={recording ? "Stop recording" : "Record voice"}
+      >
+        {recording ? <CircleStop size={19} /> : <Mic size={19} />}
+        {transcribing ? "Transcribing…" : recording ? "Stop" : "Record voice"}
+      </button>
+      {status ? <span>{status}</span> : null}
     </div>
   );
 }
 
-function FocusRanking({
-  focusSummaries,
-  selectedFocus,
-  onSelect,
-}: {
-  focusSummaries: FocusSummary[];
-  selectedFocus: ActivityType;
-  onSelect: (focus: ActivityType) => void;
-}) {
+function ResultColumn({ title, tone, children }: { title: string; tone: string; children: React.ReactNode }) {
   return (
-    <section className="card p-4">
-      <h2 className="text-xl font-black">Ranked Focus Areas</h2>
-      <p className="mt-1 text-sm text-[var(--muted)]">Ranked by saved daily inputs and backlog frequency.</p>
-      <div className="mt-4 grid gap-2">
-        {focusSummaries.length === 0 && <EmptyState text="Save a retrospective to build focus rankings." />}
-        {focusSummaries.map((focus, index) => (
-          <button
-            key={focus.activityType}
-            className={`rounded-md border p-3 text-left ${
-              selectedFocus === focus.activityType
-                ? "border-[var(--accent)] bg-[#e7f1ef]"
-                : "border-[var(--line)] bg-white"
-            }`}
-            onClick={() => onSelect(focus.activityType)}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-black">
-                {index + 1}. {focus.activityType}
-              </span>
-              <span className="tag tag-active">{formatCount(focus.count)}</span>
-            </div>
-            <p className="mt-2 text-sm text-[var(--muted)]">
-              Improve {focus.improvementCount} · Observation {focus.observationCount}
-            </p>
+    <section className={`result-column ${tone}`}>
+      <h3>{title}</h3>
+      <div>{children}</div>
+    </section>
+  );
+}
+
+function ResultItem({ title, detail, meta }: { title: string; detail?: string; meta?: string }) {
+  return (
+    <article className="result-item">
+      <p>{title}</p>
+      {meta ? <small>Cause: {meta}</small> : null}
+      {detail ? <span>{detail}</span> : null}
+    </article>
+  );
+}
+
+function TagEditor({ selected, onToggle }: { selected: ActivityType[]; onToggle: (tag: ActivityType) => void }) {
+  return (
+    <div className="tag-editor">
+      <div>
+        <p className="eyebrow">Focus areas</p>
+        <h3>Edit the suggested tags</h3>
+      </div>
+      <div className="tag-list">
+        {ACTIVITY_TYPES.map((tag) => (
+          <button key={tag} className={selected.includes(tag) ? "tag selected" : "tag"} onClick={() => onToggle(tag)}>
+            {selected.includes(tag) ? <Check size={14} /> : null}{tag}
           </button>
         ))}
       </div>
-    </section>
-  );
-}
-
-function FocusDetail({
-  selectedFocus,
-  improvements,
-  observations,
-}: {
-  selectedFocus: ActivityType;
-  improvements: ImprovementItem[];
-  observations: ObservationItem[];
-}) {
-  return (
-    <section className="card p-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-black">{selectedFocus}</h2>
-          <p className="mt-1 text-sm text-[var(--muted)]">Top Improve and Observation lists for this focus.</p>
-        </div>
-        <span className="tag tag-active">{improvements.length + observations.length} ranked items</span>
-      </div>
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <RankedImprovementList title="Improve Ranking" items={improvements} />
-        <RankedObservationList title="Observation Ranking" items={observations} />
-      </div>
-    </section>
-  );
-}
-
-function StructuredResult({ analysis }: { analysis: AnalysisResult }) {
-  return (
-    <section className="rounded-md border border-[var(--line)] p-4">
-      <h2 className="text-lg font-black">Structured Retrospective</h2>
-      <div className="mt-4 grid gap-4">
-        <ResultBlock title="Good" items={analysis.good} />
-        <div>
-          <h3 className="font-black">Improve</h3>
-          <div className="mt-2 grid gap-2">
-            {analysis.improve.map((item) => (
-              <div key={`${item.issue}-${item.solution}`} className="rounded-md border border-[var(--line)] p-3">
-                <p className="font-bold">Issue: {item.issue}</p>
-                <p className="mt-1 text-sm text-[var(--muted)]">Solution: {item.solution}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-        <ResultBlock title="Observation" items={analysis.observation} />
-      </div>
-    </section>
-  );
-}
-
-function BacklogProposal({
-  proposal,
-  onConfirm,
-}: {
-  proposal: BacklogUpdateProposal;
-  onConfirm: () => void;
-}) {
-  return (
-    <section className="rounded-md border border-[var(--line)] p-4">
-      <h2 className="text-lg font-black">Ranking Update Proposal</h2>
-      <div className="mt-4 grid gap-4">
-        <div>
-          <h3 className="font-black">Improvement List</h3>
-          <div className="mt-2 grid gap-2">
-            {proposal.improvementUpdates.map((item) => (
-              <div key={`${item.issue}-${item.existingItemId ?? "new"}`} className="rounded-md border border-[var(--line)] p-3">
-                <p className="text-sm font-bold uppercase text-[var(--accent-2)]">{item.action}</p>
-                <p className="font-bold">{item.issue}</p>
-                <p className="text-sm text-[var(--muted)]">{item.solution}</p>
-                <p className="mt-1 text-sm font-bold">{formatCount(item.newCount)}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-        <div>
-          <h3 className="font-black">Observation List</h3>
-          <div className="mt-2 grid gap-2">
-            {proposal.observationUpdates.map((item) => (
-              <div key={`${item.observation}-${item.existingItemId ?? "new"}`} className="rounded-md border border-[var(--line)] p-3">
-                <p className="text-sm font-bold uppercase text-[var(--accent-3)]">{item.action}</p>
-                <p className="font-bold">{item.observation}</p>
-                <p className="mt-1 text-sm font-bold">{formatCount(item.newCount)}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-      <button className="btn btn-primary mt-4 w-full" onClick={onConfirm}>
-        Confirm Save + Update Rankings
-      </button>
-    </section>
-  );
-}
-
-function ResultBlock({ title, items }: { title: string; items: string[] }) {
-  return (
-    <div>
-      <h3 className="font-black">{title}</h3>
-      <ul className="mt-2 grid gap-2">
-        {items.map((item) => (
-          <li key={item} className="rounded-md border border-[var(--line)] p-3 text-sm">
-            {item}
-          </li>
-        ))}
-      </ul>
     </div>
   );
 }
 
-function RankedImprovementList({ title, items }: { title: string; items: ImprovementItem[] }) {
+function PatternsView({ patterns }: { patterns: PatternItem[] }) {
+  const [filter, setFilter] = useState<ActivityType | "All">("All");
+  const filtered = [...patterns]
+    .filter((item) => filter === "All" || item.activityTypes.includes(filter))
+    .sort((a, b) => b.count - a.count || b.updatedAt.localeCompare(a.updatedAt));
+  const available = ACTIVITY_TYPES.filter((type) => patterns.some((item) => item.activityTypes.includes(type)));
+
   return (
-    <div>
-      <h3 className="font-black">{title}</h3>
-      <div className="mt-3 grid gap-2">
-        {items.length === 0 && <EmptyState text="No improvement items for this focus yet." />}
-        {items.map((item, index) => (
-          <article key={item.id} className="rounded-md border border-[var(--line)] p-3">
-            <div className="flex items-center justify-between gap-2">
-              <p className="font-black">#{index + 1}</p>
-              <span className="tag tag-active">{formatCount(item.count)}</span>
-            </div>
-            <p className="mt-2 font-bold">{item.issue}</p>
-            <p className="mt-1 text-sm text-[var(--muted)]">{item.solution}</p>
-          </article>
-        ))}
-      </div>
+    <div className="page-stack">
+      <section className="page-heading split">
+        <div>
+          <p className="eyebrow">Evidence over time</p>
+          <h1>Patterns</h1>
+          <p>每天的输入会累积在这里。出现次数越多，排名越靠前。</p>
+        </div>
+        <label className="select-control">
+          <ListFilter size={17} />
+          <select value={filter} onChange={(event) => setFilter(event.target.value as ActivityType | "All")}>
+            <option value="All">All focus areas</option>
+            {available.map((type) => <option key={type}>{type}</option>)}
+          </select>
+        </label>
+      </section>
+      {filtered.length ? (
+        <section className="ranking-table">
+          <div className="ranking-head"><span>Rank</span><span>Pattern</span><span>Type</span><span>Frequency</span></div>
+          {filtered.map((item, index) => (
+            <article key={item.id} className="ranking-row">
+              <span className="rank">{String(index + 1).padStart(2, "0")}</span>
+              <div><h3>{item.title}</h3><p>{item.guidance}</p><small>{item.activityTypes.join(" · ")}</small></div>
+              <span className={`type-pill ${item.type}`}>{typeLabels[item.type]}</span>
+              <strong>×{item.count}</strong>
+            </article>
+          ))}
+        </section>
+      ) : (
+        <EmptyState icon={TrendingUp} title="No patterns yet" text="Your confirmed daily reflections will build this ranking." />
+      )}
     </div>
   );
 }
 
-function RankedObservationList({ title, items }: { title: string; items: ObservationItem[] }) {
-  return (
-    <div>
-      <h3 className="font-black">{title}</h3>
-      <div className="mt-3 grid gap-2">
-        {items.length === 0 && <EmptyState text="No observations for this focus yet." />}
-        {items.map((item, index) => (
-          <article key={item.id} className="rounded-md border border-[var(--line)] p-3">
-            <div className="flex items-center justify-between gap-2">
-              <p className="font-black">#{index + 1}</p>
-              <span className="tag">{formatCount(item.count)}</span>
-            </div>
-            <p className="mt-2 font-bold">{item.observation}</p>
-          </article>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function WeeklyReviewPanel({
-  improvements,
-  observations,
-  guideItems,
+function PrinciplesView({
+  data,
   setData,
 }: {
-  improvements: ImprovementItem[];
-  observations: ObservationItem[];
-  guideItems: GuideItem[];
+  data: AppData;
   setData: React.Dispatch<React.SetStateAction<AppData>>;
 }) {
-  const [review, setReview] = useState<WeeklyReviewResult | null>(null);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [status, setStatus] = useState("");
-
-  useEffect(() => {
-    weeklyReview(improvements, observations).then((result) => {
-      setReview(result);
-      setSelectedIds(new Set(result.repeatedImprovements.filter((item) => item.count >= 3).map((item) => item.id)));
-      setStatus("");
-    });
-  }, [improvements, observations]);
-
-  const candidateItems = useMemo(() => {
-    if (!review) return [];
-    return [
-      ...review.repeatedImprovements.map((item) => ({ sourceType: "improvement" as const, item })),
-      ...review.repeatedObservations.map((item) => ({ sourceType: "observation" as const, item })),
-    ];
-  }, [review]);
+  const active = data.principles.filter((item) => item.status === "active");
+  const principlePatternIds = new Set(data.principles.map((item) => item.sourcePatternId).filter(Boolean));
+  const candidates = data.patterns
+    .filter((item) => item.count >= 2 && !principlePatternIds.has(item.id))
+    .sort((a, b) => b.count - a.count);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [message, setMessage] = useState("");
 
   function toggle(id: string) {
-    setSelectedIds((current) => {
+    setSelected((current) => {
       const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(id)) next.delete(id); else next.add(id);
       return next;
     });
   }
 
-  function confirmGuideUpdates() {
+  function confirmPrinciples() {
+    const picked = candidates.filter((item) => selected.has(item.id));
+    if (!picked.length) {
+      setMessage("Select at least one repeated pattern first.");
+      return;
+    }
     const now = new Date().toISOString();
-    const selected = candidateItems.filter(({ item }) => selectedIds.has(item.id));
-    if (selected.length === 0) {
-      setStatus("Select at least one item to move into Guide.");
-      return;
-    }
+    const additions: PrincipleItem[] = picked.map((item) => ({
+      id: createId("principle"), title: item.title, guidance: item.guidance, type: item.type,
+      activityTypes: item.activityTypes, evidenceRetrospectiveIds: item.relatedRetrospectiveIds,
+      sourcePatternId: item.id, status: "active", createdAt: now, lastValidatedAt: now,
+    }));
+    setData((current) => ({ ...current, principles: [...additions, ...current.principles] }));
+    setSelected(new Set());
+    setMessage("Confirmed. These patterns are now part of your personal guide.");
+  }
 
-    setData((current) => {
-      const existingSourceIds = new Set(current.guideItems.map((item) => item.sourceItemId));
-      const newGuideItems: GuideItem[] = selected
-        .filter(({ item }) => !existingSourceIds.has(item.id))
-        .map(({ item, sourceType }) => ({
-          id: createId("guide"),
-          title: sourceType === "improvement" ? item.issue : item.observation,
-          detail: sourceType === "improvement" ? item.solution : "Use this as a review principle.",
-          sourceType,
-          sourceItemId: item.id,
-          activityTypes: item.activityTypes,
-          createdAt: now,
-        }));
-
-      return {
-        ...current,
-        guideItems: [...newGuideItems, ...current.guideItems],
-      };
-    });
-    setStatus("Guide updated after confirmation.");
+  function retire(id: string) {
+    setData((current) => ({
+      ...current,
+      principles: current.principles.map((item) =>
+        item.id === id ? { ...item, status: "retired" as const } : item
+      ),
+    }));
   }
 
   return (
-    <section className="card p-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-black">Weekly Review Action</h2>
-          <p className="mt-1 text-sm text-[var(--muted)]">Pick repeated items that should become stable guide/manual rules.</p>
+    <div className="page-stack">
+      <section className="page-heading">
+        <p className="eyebrow">Weekly review</p>
+        <h1>Turn experience into principles</h1>
+        <p>AI 可以提出候选项，但只有你确认后，才会进入个人经验与原则。</p>
+      </section>
+
+      <section className="review-band">
+        <div className="section-heading">
+          <div><p className="eyebrow">Candidates</p><h2>Repeated patterns ready to review</h2></div>
+          <button className="button primary" onClick={confirmPrinciples} disabled={!selected.size}>
+            <Check size={17} /> Add to my guide
+          </button>
         </div>
-        <button className="btn btn-primary" onClick={confirmGuideUpdates}>
-          Confirm Move To Guide
-        </button>
-      </div>
+        {candidates.length ? (
+          <div className="candidate-list">
+            {candidates.map((item) => (
+              <label key={item.id} className={selected.has(item.id) ? "candidate selected" : "candidate"}>
+                <input type="checkbox" checked={selected.has(item.id)} onChange={() => toggle(item.id)} />
+                <div><span className={`type-pill ${item.type}`}>{typeLabels[item.type]}</span><h3>{item.title}</h3><p>{item.guidance}</p></div>
+                <strong>×{item.count}</strong>
+              </label>
+            ))}
+          </div>
+        ) : (
+          <EmptyState icon={RotateCcw} title="Nothing to review yet" text="A pattern becomes reviewable after it appears at least twice." />
+        )}
+        {message ? <p className="status-line">{message}</p> : null}
+      </section>
 
-      <div className="mt-4 grid gap-3">
-        {!review && <EmptyState text="Preparing weekly review..." />}
-        {review && candidateItems.length === 0 && <EmptyState text="No x2 or higher repeated items yet." />}
-        {candidateItems.map(({ item, sourceType }) => (
-          <label key={item.id} className="grid cursor-pointer grid-cols-[auto_1fr] gap-3 rounded-md border border-[var(--line)] p-3">
-            <input
-              className="mt-1"
-              type="checkbox"
-              checked={selectedIds.has(item.id)}
-              onChange={() => toggle(item.id)}
-            />
-            <span>
-              <span className="flex flex-wrap items-center gap-2">
-                <span className="font-black">{sourceType === "improvement" ? item.issue : item.observation}</span>
-                <span className="tag tag-active">{formatCount(item.count)}</span>
-              </span>
-              <span className="mt-1 block text-sm text-[var(--muted)]">
-                {sourceType === "improvement" ? item.solution : "Repeated observation"}
-              </span>
-            </span>
-          </label>
-        ))}
-      </div>
-
-      {status && <p className="mt-3 text-sm font-bold text-[var(--accent)]">{status}</p>}
-      {guideItems.length > 0 && <p className="mt-3 text-sm text-[var(--muted)]">{guideItems.length} guide items already saved.</p>}
-    </section>
+      <section className="section-block">
+        <div className="section-heading">
+          <div><p className="eyebrow">Personal guide</p><h2>Active principles</h2></div>
+          <span className="stat">{active.length} active</span>
+        </div>
+        {active.length ? (
+          <div className="principle-list">
+            {active.map((item) => (
+              <article key={item.id} className="principle-row">
+                <span className={`principle-icon ${item.type}`}><Lightbulb size={18} /></span>
+                <div><span className={`type-pill ${item.type}`}>{typeLabels[item.type]}</span><h3>{item.title}</h3><p>{item.guidance}</p><small>{item.evidenceRetrospectiveIds.length} supporting reflections</small></div>
+                <button className="icon-button" onClick={() => retire(item.id)} title="Retire principle" aria-label="Retire principle"><Trash2 size={17} /></button>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <EmptyState icon={BookOpen} title="Your guide is still open" text="Confirm a repeated pattern to create your first principle." />
+        )}
+      </section>
+    </div>
   );
 }
 
-function RecentRetrospectives({
-  retrospectives,
-  filter,
-  setFilter,
-}: {
-  retrospectives: Retrospective[];
-  filter: ActivityType | "All";
-  setFilter: (filter: ActivityType | "All") => void;
-}) {
+function HistoryView({ retrospectives }: { retrospectives: Retrospective[] }) {
+  const [filter, setFilter] = useState<ActivityType | "All">("All");
+  const items = retrospectives.filter((item) => filter === "All" || item.activityTypes.includes(filter));
   return (
-    <section className="card p-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-black">Recent Inputs</h2>
-          <p className="mt-1 text-sm text-[var(--muted)]">Filter by focus area for future review.</p>
-        </div>
-        <select className="field max-w-56" value={filter} onChange={(event) => setFilter(event.target.value as ActivityType | "All")}>
-          <option value="All">All</option>
-          {ACTIVITY_TYPES.map((tag) => (
-            <option key={tag} value={tag}>
-              {tag}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div className="mt-4 grid gap-3">
-        {retrospectives.length === 0 && <EmptyState text="No retrospectives saved yet." />}
-        {retrospectives.slice(0, 6).map((item) => (
-          <article key={item.id} className="rounded-md border border-[var(--line)] p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-black">{item.date}</h3>
-              <div className="flex flex-wrap gap-2">
-                {item.activityTypes.map((tag) => (
-                  <span className="tag" key={tag}>
-                    {tag}
-                  </span>
-                ))}
+    <div className="page-stack">
+      <section className="page-heading split">
+        <div><p className="eyebrow">Evidence log</p><h1>Reflection history</h1><p>回看原始记录、总结和当时的行动建议。</p></div>
+        <label className="select-control">
+          <ListFilter size={17} />
+          <select value={filter} onChange={(event) => setFilter(event.target.value as ActivityType | "All")}>
+            <option value="All">All focus areas</option>
+            {ACTIVITY_TYPES.map((type) => <option key={type}>{type}</option>)}
+          </select>
+        </label>
+      </section>
+      {items.length ? (
+        <section className="history-list">
+          {items.map((item) => (
+            <article key={item.id} className="history-entry">
+              <div className="history-date"><strong>{new Date(`${item.date}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</strong><span>{item.inputType}</span></div>
+              <div className="history-content">
+                <div className="tag-list compact">{item.activityTypes.map((type) => <span className="tag selected" key={type}>{type}</span>)}</div>
+                <p className="raw-text">{item.rawInput}</p>
+                <div className="history-summary">
+                  <span><b>{item.goodExperiences.length}</b> good</span>
+                  <span><b>{item.badExperiences.length}</b> improve</span>
+                  <span><b>{item.observations.length}</b> observations</span>
+                </div>
               </div>
-            </div>
-            <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-sm text-[var(--muted)]">{item.rawInput}</p>
-          </article>
-        ))}
-      </div>
-    </section>
+            </article>
+          ))}
+        </section>
+      ) : (
+        <EmptyState icon={History} title="No reflections found" text="Change the filter or add today's reflection." />
+      )}
+    </div>
   );
 }
 
-function GuidePanel({ guideItems }: { guideItems: GuideItem[] }) {
+function EmptyState({ icon: Icon, title, text }: { icon: typeof Target; title: string; text: string }) {
   return (
-    <section className="card p-4">
-      <h2 className="text-xl font-black">Guide / Manual</h2>
-      <p className="mt-1 text-sm text-[var(--muted)]">Rules promoted from Weekly Review after confirmation.</p>
-      <div className="mt-4 grid gap-3">
-        {guideItems.length === 0 && <EmptyState text="No guide items yet. Use Weekly Review to promote solved or stable patterns." />}
-        {guideItems.map((item) => (
-          <article key={item.id} className="rounded-md border border-[var(--line)] p-3">
-            <p className="font-black">{item.title}</p>
-            <p className="mt-1 text-sm text-[var(--muted)]">{item.detail}</p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {item.activityTypes.map((tag) => (
-                <span className="tag" key={tag}>
-                  {tag}
-                </span>
-              ))}
-            </div>
-          </article>
-        ))}
-      </div>
-    </section>
+    <div className="empty-state"><Icon size={24} /><div><h3>{title}</h3><p>{text}</p></div></div>
   );
 }
 
-function EmptyState({ text }: { text: string }) {
-  return <p className="rounded-md border border-dashed border-[var(--line)] p-4 text-sm text-[var(--muted)]">{text}</p>;
+function findPattern(patterns: PatternItem[], title: string) {
+  const key = normalizeForMatch(title);
+  return patterns.find((item) => {
+    const existing = normalizeForMatch(item.title);
+    return existing === key || (key.length > 8 && (existing.includes(key) || key.includes(existing)));
+  });
 }
 
-function buildFocusSummaries(data: AppData): FocusSummary[] {
-  const summaries = new Map<ActivityType, FocusSummary>();
-
-  function getSummary(activityType: ActivityType) {
-    const existing = summaries.get(activityType);
-    if (existing) return existing;
-    const next = { activityType, count: 0, improvementCount: 0, observationCount: 0 };
-    summaries.set(activityType, next);
-    return next;
-  }
-
-  data.retrospectives.forEach((retrospective) => {
-    retrospective.activityTypes.forEach((tag) => {
-      getSummary(tag).count += 1;
-    });
-  });
-  data.improvements.forEach((item) => {
-    item.activityTypes.forEach((tag) => {
-      const summary = getSummary(tag);
-      summary.improvementCount += item.count;
-    });
-  });
-  data.observations.forEach((item) => {
-    item.activityTypes.forEach((tag) => {
-      const summary = getSummary(tag);
-      summary.observationCount += item.count;
-    });
-  });
-
-  return Array.from(summaries.values()).sort(
-    (a, b) => b.count - a.count || b.improvementCount - a.improvementCount || a.activityType.localeCompare(b.activityType)
-  );
-}
-
-function mergeActivityTypes(existing: ActivityType[], incoming: ActivityType[]) {
-  return Array.from(new Set([...existing, ...incoming]));
-}
-
-function applyImprovementUpdates(
-  existing: ImprovementItem[],
-  proposal: BacklogUpdateProposal,
+function mergePatterns(
+  current: PatternItem[],
+  suggestions: PatternSuggestion[],
   retrospectiveId: string,
   activityTypes: ActivityType[],
   now: string
 ) {
-  const next = [...existing];
-  proposal.improvementUpdates.forEach((update) => {
-    if (update.action === "merge" && update.existingItemId) {
-      const index = next.findIndex((item) => item.id === update.existingItemId);
-      if (index >= 0) {
-        next[index] = {
-          ...next[index],
-          issue: update.issue || next[index].issue,
-          solution: update.solution || next[index].solution,
-          count: update.newCount,
-          activityTypes: mergeActivityTypes(next[index].activityTypes, activityTypes),
-          relatedRetrospectiveIds: Array.from(new Set([...next[index].relatedRetrospectiveIds, retrospectiveId])),
-          updatedAt: now,
-        };
-      }
-      return;
+  const next = [...current];
+  suggestions.forEach((suggestion) => {
+    const existing = findPattern(next, suggestion.title);
+    if (existing) {
+      const index = next.findIndex((item) => item.id === existing.id);
+      next[index] = {
+        ...existing,
+        guidance: suggestion.guidance || existing.guidance,
+        count: existing.count + 1,
+        activityTypes: Array.from(new Set([...existing.activityTypes, ...activityTypes])),
+        relatedRetrospectiveIds: Array.from(new Set([...existing.relatedRetrospectiveIds, retrospectiveId])),
+        updatedAt: now,
+      };
+    } else {
+      next.push({
+        ...suggestion,
+        id: createId("pattern"),
+        count: 1,
+        activityTypes,
+        relatedRetrospectiveIds: [retrospectiveId],
+        updatedAt: now,
+      });
     }
-
-    next.push({
-      id: createId("improve"),
-      issue: update.issue,
-      solution: update.solution,
-      count: update.newCount,
-      activityTypes,
-      relatedRetrospectiveIds: [retrospectiveId],
-      updatedAt: now,
-    });
   });
-  return next;
-}
-
-function applyObservationUpdates(
-  existing: ObservationItem[],
-  proposal: BacklogUpdateProposal,
-  retrospectiveId: string,
-  activityTypes: ActivityType[],
-  now: string
-) {
-  const next = [...existing];
-  proposal.observationUpdates.forEach((update) => {
-    if (update.action === "merge" && update.existingItemId) {
-      const index = next.findIndex((item) => item.id === update.existingItemId);
-      if (index >= 0) {
-        next[index] = {
-          ...next[index],
-          observation: update.observation || next[index].observation,
-          count: update.newCount,
-          activityTypes: mergeActivityTypes(next[index].activityTypes, activityTypes),
-          relatedRetrospectiveIds: Array.from(new Set([...next[index].relatedRetrospectiveIds, retrospectiveId])),
-          updatedAt: now,
-        };
-      }
-      return;
-    }
-
-    next.push({
-      id: createId("observe"),
-      observation: update.observation,
-      count: update.newCount,
-      activityTypes,
-      relatedRetrospectiveIds: [retrospectiveId],
-      updatedAt: now,
-    });
-  });
-  return next;
+  return next.sort((a, b) => b.count - a.count || b.updatedAt.localeCompare(a.updatedAt));
 }

@@ -17,8 +17,11 @@ export async function POST(request: Request) {
 
   const formData = new FormData();
   formData.append("file", audio, audio.name || "retrospective.webm");
-  formData.append("model", "gpt-4o-mini-transcribe");
-  formData.append("language", "zh");
+  formData.append("model", process.env.OPENAI_TRANSCRIBE_MODEL || "gpt-4o-mini-transcribe");
+  formData.append(
+    "prompt",
+    "This is a Life Sprint daily reflection. Preserve mixed Chinese and English, punctuation, names, and action items."
+  );
 
   const response = await fetch("https://api.openai.com/v1/audio/transcriptions", {
     method: "POST",

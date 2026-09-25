@@ -2,8 +2,22 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "刻意精进 | Life Sprint",
-  description: "用每日复盘驱动持续改进。",
+  title: "Life Sprint | 刻意精进",
+  description: "把每日经历转化为个人经验、模式与原则。",
+  applicationName: "Life Sprint",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "Life Sprint",
+  },
+  formatDetection: { telephone: false },
+};
+
+export const viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 1,
+  themeColor: "#f4f6f2",
 };
 
 export default function RootLayout({
@@ -12,7 +26,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="zh-Hans">
       <body>{children}</body>
     </html>
   );
